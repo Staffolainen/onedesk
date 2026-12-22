@@ -791,7 +791,13 @@ az webapp restart --name onedesk-app --resource-group onedesk-rg
 
 ### Backup
 
-The database lives on the Azure Files share. Backup by downloading the file:
+**In the app (admin only):** *Settings → Backup & Restore*. "Download backup" gives a JSON file with every
+table in the database, "With files (zip)" gives `backup.json` plus the uploaded files under `static/uploads/`
+and `instance/uploads/`. `tables` holds the row count per table and `files` the path, size and sha256 of each
+file. Restore takes the JSON file, version 1 or 2; files from a zip are put back by hand. The backup contains
+personal identity numbers, bank accounts and salaries. Each download is logged in `instance/audit.log`.
+
+**The database file** lives on the Azure Files share. Backup by downloading the file:
 
 ```bash
 az storage file download --account-name onedeskstorage \

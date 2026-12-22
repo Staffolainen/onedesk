@@ -1,6 +1,12 @@
 """
 Shared fixtures for the onedesk test suite.
 """
+import os
+
+# Before app is imported: the engine is created then, so setting the URI in the app
+# fixture is too late and the tests would empty the real instance/onedesk.db.
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+
 import pytest
 from datetime import date
 from werkzeug.security import generate_password_hash

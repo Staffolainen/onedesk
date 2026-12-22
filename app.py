@@ -7,6 +7,7 @@ import json
 import logging
 import smtplib
 import secrets
+import tempfile
 import requests
 from logging.handlers import TimedRotatingFileHandler
 
@@ -46,6 +47,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
 from config import Config
+from backup import BackupError, restore_tables, write_backup
 from models import (db, User, Client, Project, PurchaseOrder, POHourType,
                     TimeEntry, Expense, Invoice, MileageEntry, Settings,
                     VoucherTemplate, SupplierInvoice, PaymentFile,
@@ -2076,65 +2078,40 @@ def change_password():
 
 # ── Backup / Restore ──────────────────────────────────────────────────────────
 
-def _model_rows(model_class):
-    """Serialize all rows of a SQLAlchemy model to a list of plain dicts."""
-    rows = []
-    for obj in model_class.query.all():
-        d = {}
-        for col in obj.__table__.columns:
-            val = getattr(obj, col.name)
-            if isinstance(val, (datetime, date)):
-                val = val.isoformat()
-            d[col.name] = val
-        rows.append(d)
-    return rows
-
-
-def _restore_rows(model_class, records, date_cols=(), datetime_cols=()):
-    """Re-insert records (with original IDs) into the database."""
-    for r in records:
-        kwargs = dict(r)
-        for col in date_cols:
-            if kwargs.get(col):
-                kwargs[col] = date.fromisoformat(kwargs[col])
-        for col in datetime_cols:
-            if kwargs.get(col):
-                kwargs[col] = datetime.fromisoformat(kwargs[col])
-        db.session.add(model_class(**kwargs))
+def _upload_roots():
+    """(name in the backup, folder on disk) for everything users have uploaded."""
+    return [
+        ("static/uploads", app.config["UPLOAD_FOLDER"]),   # receipts, invoice PDFs
+        ("instance/uploads", os.path.join(app.root_path, "instance", "uploads")),   # supplier, payslips, agi
+    ]
 
 
 @app.route("/settings/backup")
 @login_required
+@admin_required
 def settings_backup():
-    payload = {
-        "version": 1,
-        "exported_at": datetime.utcnow().isoformat(),
-        "data": {
-            "clients":         _model_rows(Client),
-            "internal_codes":  _model_rows(InternalCode),
-            "projects":        _model_rows(Project),
-            "purchase_orders": _model_rows(PurchaseOrder),
-            "po_hour_types":   _model_rows(POHourType),
-            "invoices":        _model_rows(Invoice),
-            "time_entries":    _model_rows(TimeEntry),
-            "expenses":        _model_rows(Expense),
-            "mileage_entries": _model_rows(MileageEntry),
-            "settings":        _model_rows(Settings),
-            "users":           _model_rows(User),
-        },
-    }
-    buf = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-    ts  = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    """Download the whole database as JSON, or with ?files=1 a zip with the files too."""
+    with_files = request.args.get("files") == "1"
+    out = tempfile.TemporaryFile()
+    summary = write_backup(out, _upload_roots(), with_files=with_files)
+    out.seek(0)
+
+    _audit("backup_downloaded",
+           f"user_id={current_user.id} format={'zip' if with_files else 'json'} "
+           f"tables={len(summary['tables'])} rows={sum(summary['tables'].values())} "
+           f"files={len(summary['files'])}")
+    ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
     return send_file(
-        io.BytesIO(buf),
-        mimetype="application/json",
+        out,
+        mimetype="application/zip" if with_files else "application/json",
         as_attachment=True,
-        download_name=f"onedesk_backup_{ts}.json",
+        download_name=f"onedesk_backup_{ts}.{'zip' if with_files else 'json'}",
     )
 
 
 @app.route("/settings/restore", methods=["POST"])
 @login_required
+@admin_required
 def settings_restore():
     f = request.files.get("backup_file")
     if not f or not f.filename:
@@ -2143,64 +2120,24 @@ def settings_restore():
 
     try:
         payload = json.loads(f.read().decode("utf-8"))
-    except Exception as e:
-        flash(f"Ogiltig backup-fil / Invalid backup file: {e}", "error")
+    except ValueError:
+        flash("Ogiltig backup-fil / Invalid backup file", "error")
         return redirect(url_for("settings"))
 
-    if payload.get("version") != 1:
-        flash("Okänd backup-version / Unknown backup version", "error")
-        return redirect(url_for("settings"))
-
-    d = payload.get("data", {})
-
+    # Logged before the restore: afterwards the user's own row may be gone.
+    _audit("backup_restore_started", f"user_id={current_user.id}")
     try:
-        # Delete in FK dependency order (children first)
-        TimeEntry.query.delete()
-        MileageEntry.query.delete()
-        Expense.query.delete()
-        POHourType.query.delete()
-        PurchaseOrder.query.delete()
-        Invoice.query.delete()
-        Project.query.delete()
-        Client.query.delete()
-        InternalCode.query.delete()
-        Settings.query.delete()
-        User.query.delete()
-        db.session.flush()
-
-        # Restore in parent-first order
-        _restore_rows(Client, d.get("clients", []),
-                      datetime_cols=("created_at",))
-        _restore_rows(InternalCode, d.get("internal_codes", []),
-                      datetime_cols=("created_at",))
-        _restore_rows(Project, d.get("projects", []),
-                      date_cols=("start_date", "end_date"),
-                      datetime_cols=("created_at",))
-        _restore_rows(PurchaseOrder, d.get("purchase_orders", []),
-                      date_cols=("valid_from", "valid_to"),
-                      datetime_cols=("created_at",))
-        _restore_rows(POHourType, d.get("po_hour_types", []),
-                      datetime_cols=("created_at",))
-        _restore_rows(Invoice, d.get("invoices", []),
-                      date_cols=("period_start", "period_end", "issue_date", "due_date"),
-                      datetime_cols=("created_at", "sent_at"))
-        _restore_rows(TimeEntry, d.get("time_entries", []),
-                      date_cols=("entry_date",),
-                      datetime_cols=("created_at",))
-        _restore_rows(Expense, d.get("expenses", []),
-                      date_cols=("expense_date",),
-                      datetime_cols=("created_at",))
-        _restore_rows(MileageEntry, d.get("mileage_entries", []),
-                      date_cols=("entry_date",),
-                      datetime_cols=("created_at",))
-        _restore_rows(Settings, d.get("settings", []))
-        _restore_rows(User, d.get("users", []))
-
+        restore_tables(payload)
         db.session.commit()
         flash("Databasen återställd / Database restored successfully", "success")
-    except Exception as e:
+    except BackupError as e:
         db.session.rollback()
         flash(f"Fel vid återställning / Restore failed: {e}", "error")
+    except Exception as e:
+        db.session.rollback()
+        # The type only: a database error quotes the row it failed on.
+        app.logger.error("Restore failed: %s", type(e).__name__)
+        flash(f"Fel vid återställning / Restore failed: {type(e).__name__}", "error")
 
     return redirect(url_for("settings"))
 

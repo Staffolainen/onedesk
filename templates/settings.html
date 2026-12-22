@@ -265,17 +265,21 @@
   </div>
 
   <!-- Backup & Restore -->
+  {% if current_user.is_admin %}
   <div class="card" style="margin-bottom:16px;">
     <div class="card-title">{{ "Säkerhetskopiering" if g.lang == "sv" else "Backup & Restore" }}</div>
 
     <!-- Export -->
     <div style="margin-bottom:20px;">
       <div style="font-size:13px;color:var(--muted);margin-bottom:10px;">
-        {{ "Exportera hela databasen som JSON-fil." if g.lang == "sv" else "Export the entire database as a JSON file." }}
+        {{ "Exportera hela databasen som JSON-fil, eller som zip med kvitton, fakturor och andra filer. Innehåller personnummer, bankkonton och löner." if g.lang == "sv" else "Export the entire database as a JSON file, or as a zip with receipts, invoices and other files. Contains personal identity numbers, bank accounts and salaries." }}
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
         <a href="{{ url_for('settings_backup') }}" class="btn btn-secondary btn-sm">
           ↓ {{ "Exportera backup" if g.lang == "sv" else "Download backup" }}
+        </a>
+        <a href="{{ url_for('settings_backup', files=1) }}" class="btn btn-secondary btn-sm">
+          ↓ {{ "Med filer (zip)" if g.lang == "sv" else "With files (zip)" }}
         </a>
         <a href="{{ url_for('settings_log') }}" target="_blank" class="btn btn-ghost btn-sm">
           📋 {{ "Visa systemlogg" if g.lang == "sv" else "View system log" }}
@@ -286,7 +290,7 @@
     <!-- Import -->
     <div style="border-top:1px solid var(--border);padding-top:16px;">
       <div style="font-size:13px;color:var(--muted);margin-bottom:10px;">
-        {{ "Återställ från en tidigare exporterad backup-fil. All befintlig data ersätts." if g.lang == "sv" else "Restore from a previously exported backup file. All existing data will be replaced." }}
+        {{ "Återställ från en tidigare exporterad backup-fil (JSON). All befintlig data i de tabeller som finns i filen ersätts. Från en zip: packa upp den och välj backup.json; filerna läggs tillbaka för hand." if g.lang == "sv" else "Restore from a previously exported backup file (JSON). All existing data in the tables in the file will be replaced. From a zip: unpack it and choose backup.json; the files are put back by hand." }}
       </div>
       <form method="POST" action="{{ url_for('settings_restore') }}" enctype="multipart/form-data"
             onsubmit="return confirm('{{ 'All befintlig data tas bort och ersätts med backup-filens innehåll. Fortsätt?' if g.lang == 'sv' else 'All existing data will be deleted and replaced with the backup file contents. Continue?' }}')">
@@ -300,6 +304,7 @@
       </form>
     </div>
   </div>
+  {% endif %}
 
   <!-- Change password -->
   <div class="card">
